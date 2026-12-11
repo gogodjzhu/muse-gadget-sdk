@@ -15,9 +15,10 @@
 """The commands a Muse can invoke on this device.
 
 Shell commands, file operations and the owner's drop-in commands
-(``musegadget.commands``) run in child processes as a separate,
-unprivileged account (``run_as``), never as the service account, which owns
-the device credentials. A command gets exactly the access that account has.
+(``musegadget.commands``) run in child processes as the executor's account
+(``run_as``): the installed service's own, which can read the device's
+credentials, or, under a root service such as the command guard example's,
+the account it names. A command gets exactly the access that account has.
 """
 
 from __future__ import annotations
@@ -195,7 +196,8 @@ class Executor:
             "HOME": self.account.home,
             "USER": self.account.name,
             "LOGNAME": self.account.name,
-            "PATH": SAFE_PATH,
+            # The account's ~/.local/bin last, where install.sh links musegadget: a script can call it by name.
+            "PATH": f"{SAFE_PATH}:{os.path.join(self.account.home, '.local', 'bin')}",
             "LANG": os.environ.get("LANG", "C.UTF-8"),
         }
         options: dict = {"env": env, "start_new_session": True}

@@ -49,6 +49,16 @@ def test_system_run_defaults_to_the_account_home(ex, tmp_path):
     assert cwd == os.path.realpath(tmp_path)
 
 
+def test_system_run_finds_the_musegadget_command_linked_in_the_accounts_home(ex, tmp_path):
+    # install.sh links musegadget in ~/.local/bin: a script calls it by name.
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    program = tmp_path / ".local/bin/musegadget"
+    program.write_text("#!/bin/sh\necho linked\n")
+    program.chmod(0o755)
+    result = ex.run("system.run", {"command": "musegadget"})
+    assert result["payload"]["stdout"] == "linked\n"
+
+
 def test_system_run_times_out_and_kills_the_process_group(ex):
     result = ex.run("system.run", {"command": "sleep 30 & sleep 30", "timeout_ms": 300})
     assert result["ok"] and result["payload"]["timed_out"]
