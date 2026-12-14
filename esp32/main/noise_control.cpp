@@ -2073,6 +2073,15 @@ static cJSON *int_param(const char *description) {
 }
 #endif
 
+#if CONFIG_HOMEHUB_LED_COMMANDS
+static cJSON *led_int_param(const char *description) {
+    cJSON *param = cJSON_CreateObject();
+    cJSON_AddStringToObject(param, "type", "integer");
+    cJSON_AddStringToObject(param, "description", description);
+    return param;
+}
+#endif
+
 #if CONFIG_HOMEHUB_NET_FORWARD && CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE
 static cJSON *integer_param(void) {
     cJSON *param = cJSON_CreateObject();
@@ -2557,6 +2566,36 @@ static char *build_register_json(void) {
 
 #ifdef PRODUCT_CONTROL_REGISTER_COMMANDS
     PRODUCT_CONTROL_REGISTER_COMMANDS(commands);
+#endif
+
+#if CONFIG_HOMEHUB_LED_COMMANDS
+    {
+        cJSON *required = cJSON_CreateObject();
+        cJSON_AddItemToObject(required, "r", led_int_param("Red, 0-255."));
+        cJSON_AddItemToObject(required, "g", led_int_param("Green, 0-255."));
+        cJSON_AddItemToObject(required, "b", led_int_param("Blue, 0-255."));
+        cJSON *optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(optional, "mode",
+                              string_param("solid (default), breathe, blink or off."));
+        cJSON_AddItemToObject(optional, "brightness",
+                              led_int_param("1-100 percent of full scale, default 30."));
+        cJSON_AddItemToObject(optional, "duration_s",
+                              led_int_param("1-60 seconds, default 10."));
+        add_command(commands, "led.set",
+                    "Take over the gadget's status light while it is connected: a "
+                    "colour and a solid, breathing or blinking pattern for 1-60 "
+                    "seconds. Any connection, session or setup change takes the "
+                    "light back at once, and so does the time running out.",
+                    required, optional);
+        add_command(commands, "led.clear",
+                    "Give the status light back to the gadget at once, restoring "
+                    "the colour for its connection state.",
+                    nullptr, nullptr);
+        add_command(commands, "led.status",
+                    "Report what the status light is showing: the connection "
+                    "state, and any custom colour with its remaining seconds.",
+                    nullptr, nullptr);
+    }
 #endif
 
     cJSON_AddItemToObject(params, "commands_v2", commands);

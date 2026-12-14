@@ -781,6 +781,29 @@ menu "ESP32 Device SDK"
             DevKitC-1 uses GPIO27. The build stops if the pin is one the chip
             uses for its SPI flash or PSRAM.
 
+    config HOMEHUB_LED_BRIGHTNESS
+        int "Status light brightness (percent)"
+        depends on HOMEHUB_LED_BACKEND_DEVKIT_GPIO27
+        range 1 100
+        default 1
+        help
+            Scales every status colour on the addressable RGB LED. A bare
+            WS2812 is very bright at full scale; 1% is a faint glow that is
+            still readable in a dark room. Raise it if the light is too dim.
+            Commands that take the light over (CONFIG_HOMEHUB_LED_COMMANDS)
+            choose their own brightness.
+
+    config HOMEHUB_LED_COMMANDS
+        bool "Let Muse take over the status light while connected"
+        depends on HOMEHUB_LED_BACKEND_DEVKIT_GPIO27
+        default y
+        help
+            Advertises led.set, led.clear and led.status. led.set paints a
+            colour, or a solid/breathe/blink pattern, for 1 to 60 seconds.
+            It is refused while the gadget is not connected, and any Wi-Fi,
+            session or setup change takes the light back at once, so the
+            status colours still mean what the README says.
+
     config HOMEHUB_EPD154G_FAST_REFRESH
         bool "Waveshare ESP32-S3-ePaper-1.54G fast refresh"
         depends on HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G

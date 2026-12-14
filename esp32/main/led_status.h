@@ -52,9 +52,34 @@ typedef enum {
 
 bool led_status_init(void);
 void led_status_set_state(led_state_t state);
+// The state the status light is showing (ignoring a temporary override).
+led_state_t led_status_get_state(void);
 // Show a short title (the agent's name) on backends with a display; NULL or ""
 // clears it. Other backends ignore it.
 void led_status_set_title(const char *title);
+
+// Temporary takeover by Muse (CONFIG_HOMEHUB_LED_COMMANDS): a colour, or a
+// solid/breathe/blink pattern, drawn instead of the connection state for at
+// most 60 seconds. Only while connected: any other state, or a pairing
+// confirm prompt, takes the light back at once.
+typedef enum {
+    LED_OVERRIDE_SOLID,
+    LED_OVERRIDE_BREATHE,
+    LED_OVERRIDE_BLINK,
+    LED_OVERRIDE_OFF,
+} led_override_mode_t;
+// Returns false (and changes nothing) unless the light is showing
+// LED_STATE_WS_CONNECTED. `brightness` is 1-100 (full scale before the
+// pattern's own dimming); `duration_ms` 1 to 60000.
+bool led_status_set_override(uint8_t r, uint8_t g, uint8_t b,
+                             led_override_mode_t mode,
+                             uint8_t brightness, uint32_t duration_ms);
+void led_status_clear_override(void);
+// Whether an override is active, with what it draws and how long is left.
+bool led_status_override_info(uint8_t *r, uint8_t *g, uint8_t *b,
+                              led_override_mode_t *mode,
+                              uint8_t *brightness,
+                              uint32_t *remaining_ms);
 
 // Display backends only: the screen size in pixels. Returns false without a
 // display.

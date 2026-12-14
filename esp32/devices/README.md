@@ -635,6 +635,16 @@ Gadget breathed orange while advertising. Serial logged
 `LED status ready: addressable RGB (GPIO=48)` and heartbeats with
 `ble=advertising`, with no panic.
 
+The addressable status light runs at `CONFIG_HOMEHUB_LED_BRIGHTNESS`
+(1% by default): a bare WS2812 is very bright at full scale. A connected
+gadget can also lend the light to Muse through `led.set`, `led.clear` and
+`led.status` (`CONFIG_HOMEHUB_LED_COMMANDS`, on by default): a colour and a
+solid, breathing or blinking pattern for 1-60 seconds. It is refused while the
+gadget is not connected, and any Wi-Fi, session or setup change takes the
+light back at once, so the status colours above keep their meaning. The red
+3.3 V power LED next to the USB ports is hardwired and not firmware
+controlled.
+
 ## M5Stack Core2 port
 
 Core2 v1.0 (AXP192 PMU), using Espressif's `m5stack_core_2` BSP.

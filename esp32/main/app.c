@@ -3838,6 +3838,147 @@ static char *json_strdup_string(cJSON *params, const char *key) {
     return strdup(item->valuestring);
 }
 
+#if CONFIG_HOMEHUB_LED_COMMANDS
+static const char *led_state_name(led_state_t state) {
+    switch (state) {
+        case LED_STATE_BOOT: return "boot";
+        case LED_STATE_SETUP_IDLE: return "setup_idle";
+        case LED_STATE_BLE_ADVERTISING: return "advertising";
+        case LED_STATE_BLE_CONNECTED: return "ble_connected";
+        case LED_STATE_PAIRING_CONFIRM_REQUIRED: return "confirm_required";
+        case LED_STATE_WIFI_CONNECTING: return "wifi_connecting";
+        case LED_STATE_WIFI_CONNECTED: return "wifi_connected";
+        case LED_STATE_AUTH_OK: return "auth_ok";
+        case LED_STATE_VM_SWITCHING: return "vm_switching";
+        case LED_STATE_VM_OK: return "vm_ok";
+        case LED_STATE_WS_CONNECTED: return "connected";
+        case LED_STATE_WS_DISCONNECTED: return "reconnecting";
+        case LED_STATE_UNPAIRED: return "unpaired";
+        case LED_STATE_ERROR: return "error";
+        case LED_STATE_DEVICE_RELINK_NEEDED: return "relink_needed";
+        case LED_STATE_DEVICE_WAITING_UNLOCK: return "waiting_unlock";
+        case LED_STATE_DEVICE_REJECTED: return "device_rejected";
+        case LED_STATE_DEVICE_AUTH_UNAVAILABLE: return "auth_unavailable";
+        case LED_STATE_VM_PROOF_MISMATCH: return "vm_proof_mismatch";
+        case LED_STATE_ATTESTATION_FAILED: return "attestation_failed";
+    }
+    return "unknown";
+}
+
+static const char *led_override_mode_name(led_override_mode_t mode) {
+    switch (mode) {
+        case LED_OVERRIDE_SOLID: return "solid";
+        case LED_OVERRIDE_BREATHE: return "breathe";
+        case LED_OVERRIDE_BLINK: return "blink";
+        case LED_OVERRIDE_OFF: return "off";
+    }
+    return "solid";
+}
+
+// Reads an integer parameter in [min, max] (whole numbers only). Returns
+// false when present and invalid; `present` says whether it was there.
+static bool led_cmd_int(cJSON *params, const char *key, int min, int max,
+                        bool *present, int *out) {
+    cJSON *v = params ? cJSON_GetObjectItem(params, key) : NULL;
+    *present = v != NULL;
+    if (!v) return true;
+    if (!cJSON_IsNumber(v) || v->valuedouble != (double)v->valueint
+        || v->valueint < min || v->valueint > max) {
+        return false;
+    }
+    *out = v->valueint;
+    return true;
+}
+
+static cJSON *led_set_command(cJSON *params) {
+    int r = 0, g = 0, b = 0;
+    bool present = false;
+    if (!led_cmd_int(params, "r", 0, 255, &present, &r) || !present)
+        return command_error("invalid_params", "r is required and must be 0-255");
+    if (!led_cmd_int(params, "g", 0, 255, &present, &g) || !present)
+        return command_error("invalid_params", "g is required and must be 0-255");
+    if (!led_cmd_int(params, "b", 0, 255, &present, &b) || !present)
+        return command_error("invalid_params", "b is required and must be 0-255");
+
+    led_override_mode_t mode = LED_OVERRIDE_SOLID;
+    cJSON *mode_j = params ? cJSON_GetObjectItem(params, "mode") : NULL;
+    if (mode_j) {
+        if (!cJSON_IsString(mode_j) || !mode_j->valuestring)
+            return command_error("invalid_params", "mode must be solid, breathe, blink or off");
+        const char *m = mode_j->valuestring;
+        if (strcmp(m, "solid") == 0) mode = LED_OVERRIDE_SOLID;
+        else if (strcmp(m, "breathe") == 0) mode = LED_OVERRIDE_BREATHE;
+        else if (strcmp(m, "blink") == 0) mode = LED_OVERRIDE_BLINK;
+        else if (strcmp(m, "off") == 0) mode = LED_OVERRIDE_OFF;
+        else return command_error("invalid_params", "mode must be solid, breathe, blink or off");
+    }
+
+    int brightness = 30;
+    if (!led_cmd_int(params, "brightness", 1, 100, &present, &brightness))
+        return command_error("invalid_params", "brightness must be 1-100");
+    int duration_s = 10;
+    if (!led_cmd_int(params, "duration_s", 1, 60, &present, &duration_s))
+        return command_error("invalid_params", "duration_s must be 1-60");
+
+    if (!led_status_set_override((uint8_t)r, (uint8_t)g, (uint8_t)b, mode,
+                                 (uint8_t)brightness, (uint32_t)duration_s * 1000)) {
+        return command_error("not_connected",
+                             "The gadget is not connected to Muse, so its status light is showing its own state.");
+    }
+
+    char color[8];
+    snprintf(color, sizeof(color), "#%02x%02x%02x", r, g, b);
+    cJSON *payload = cJSON_CreateObject();
+    cJSON_AddBoolToObject(payload, "applied", true);
+    cJSON_AddStringToObject(payload, "mode", led_override_mode_name(mode));
+    cJSON_AddStringToObject(payload, "color", color);
+    cJSON_AddNumberToObject(payload, "brightness", brightness);
+    cJSON_AddNumberToObject(payload, "duration_s", duration_s);
+    cJSON_AddStringToObject(payload, "state", led_state_name(led_status_get_state()));
+    cJSON_AddNumberToObject(payload, "gpio", CONFIG_HOMEHUB_LED_STRIP_GPIO);
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", true);
+    cJSON_AddItemToObject(result, "payload", payload);
+    return result;
+}
+
+static cJSON *led_clear_command(void) {
+    led_status_clear_override();
+    cJSON *payload = cJSON_CreateObject();
+    cJSON_AddBoolToObject(payload, "cleared", true);
+    cJSON_AddStringToObject(payload, "state", led_state_name(led_status_get_state()));
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", true);
+    cJSON_AddItemToObject(result, "payload", payload);
+    return result;
+}
+
+static cJSON *led_status_command(void) {
+    cJSON *payload = cJSON_CreateObject();
+    cJSON_AddStringToObject(payload, "state", led_state_name(led_status_get_state()));
+    cJSON_AddNumberToObject(payload, "gpio", CONFIG_HOMEHUB_LED_STRIP_GPIO);
+    uint8_t r = 0, g = 0, b = 0, brightness = 0;
+    led_override_mode_t mode = LED_OVERRIDE_SOLID;
+    uint32_t remaining_ms = 0;
+    bool active = led_status_override_info(&r, &g, &b, &mode, &brightness, &remaining_ms);
+    cJSON *override = cJSON_CreateObject();
+    cJSON_AddBoolToObject(override, "active", active);
+    if (active) {
+        char color[8];
+        snprintf(color, sizeof(color), "#%02x%02x%02x", r, g, b);
+        cJSON_AddStringToObject(override, "mode", led_override_mode_name(mode));
+        cJSON_AddStringToObject(override, "color", color);
+        cJSON_AddNumberToObject(override, "brightness", brightness);
+        cJSON_AddNumberToObject(override, "remaining_s", (remaining_ms + 999) / 1000);
+    }
+    cJSON_AddItemToObject(payload, "override", override);
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", true);
+    cJSON_AddItemToObject(result, "payload", payload);
+    return result;
+}
+#endif
+
 static void free_ws_control_args(ws_control_args_t *args) {
     if (!args) return;
     free(args->url);
@@ -4610,6 +4751,17 @@ static cJSON *on_ws_command(
         cJSON *async = cJSON_CreateObject();
         cJSON_AddBoolToObject(async, "_async", true);
         return async;
+    }
+#endif
+#if CONFIG_HOMEHUB_LED_COMMANDS
+    if (strcmp(command, "led.set") == 0) {
+        return led_set_command(params);
+    }
+    if (strcmp(command, "led.clear") == 0) {
+        return led_clear_command();
+    }
+    if (strcmp(command, "led.status") == 0) {
+        return led_status_command();
     }
 #endif
 

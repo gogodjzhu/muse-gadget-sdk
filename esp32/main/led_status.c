@@ -341,17 +341,26 @@ typedef struct {
     uint8_t r, g, b;
 } rgb_t;
 
+// Status colours are tuned for a WS2812 at full scale, which is very bright.
+// The addressable DevKit backend scales them by CONFIG_HOMEHUB_LED_BRIGHTNESS
+// (1% by default); other backends keep their own full scale.
+#if CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 && CONFIG_HOMEHUB_LED_BRIGHTNESS < 100
+#define STATUS_LEVEL(v) ((uint8_t)((((v) * CONFIG_HOMEHUB_LED_BRIGHTNESS) + 50) / 100))
+#else
+#define STATUS_LEVEL(v) (v)
+#endif
+
 static const rgb_t COLOR_OFF      = {0,   0,   0};
-static const rgb_t COLOR_DIM_ORANGE = {12, 4,   0};
-static const rgb_t COLOR_ORANGE   = {80,  25,  0};
-static const rgb_t COLOR_BLUE     = {0,   0,   80};
-static const rgb_t COLOR_YELLOW   = {80,  50,  0};
-static const rgb_t COLOR_GREEN    = {0,   80,  0};
-static const rgb_t COLOR_RED      = {80,  0,   0};
-static const rgb_t COLOR_PURPLE   = {60,  0,   60};
+static const rgb_t COLOR_DIM_ORANGE = {STATUS_LEVEL(12), STATUS_LEVEL(4),  0};
+static const rgb_t COLOR_ORANGE   = {STATUS_LEVEL(80), STATUS_LEVEL(25), 0};
+static const rgb_t COLOR_BLUE     = {0,   0,   STATUS_LEVEL(80)};
+static const rgb_t COLOR_YELLOW   = {STATUS_LEVEL(80), STATUS_LEVEL(50), 0};
+static const rgb_t COLOR_GREEN    = {0,   STATUS_LEVEL(80), 0};
+static const rgb_t COLOR_RED      = {STATUS_LEVEL(80), 0,   0};
+static const rgb_t COLOR_PURPLE   = {STATUS_LEVEL(60), 0,   STATUS_LEVEL(60)};
 // The bench switch on for the connected central (led_status_set_bench): a blue double flash
 // 30/100/30 ms every 4 s, the lowest priority.
-static const rgb_t COLOR_BENCH    = {0,   0,   80};
+static const rgb_t COLOR_BENCH    = {0,   0,   STATUS_LEVEL(80)};
 #define BENCH_CUE_US (4 * 1000000LL)
 #define BENCH_FLASH_MS 30
 #define BENCH_GAP_MS 100
@@ -1452,6 +1461,115 @@ static void led_wait(int ms) {
 #endif
 }
 
+#if CONFIG_HOMEHUB_LED_COMMANDS
+// A takeover requested over Link (led.set): a colour or pattern drawn in
+// place of the connection state for a bounded time. It only applies while
+// connected, and any state change or pairing prompt ends it (set_state()
+// clears it, and the renderer checks again).
+typedef struct {
+    bool active;
+    rgb_t color;
+    led_override_mode_t mode;
+    uint8_t brightness;
+    int64_t until_us;
+} led_override_t;
+
+static led_override_t s_override;
+
+bool led_status_set_override(uint8_t r, uint8_t g, uint8_t b,
+                             led_override_mode_t mode, uint8_t brightness,
+                             uint32_t duration_ms) {
+    if (!s_mutex || duration_ms == 0 || duration_ms > 60000) return false;
+    if (brightness < 1) brightness = 1;
+    if (brightness > 100) brightness = 100;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool connected = s_state == LED_STATE_WS_CONNECTED;
+    if (connected) {
+        s_override.active = true;
+        s_override.color = (rgb_t){r, g, b};
+        s_override.mode = mode;
+        s_override.brightness = brightness;
+        s_override.until_us = esp_timer_get_time() + (int64_t)duration_ms * 1000;
+    }
+    xSemaphoreGive(s_mutex);
+    return connected;
+}
+
+void led_status_clear_override(void) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_override.active = false;
+    xSemaphoreGive(s_mutex);
+}
+
+bool led_status_override_info(uint8_t *r, uint8_t *g, uint8_t *b,
+                              led_override_mode_t *mode, uint8_t *brightness,
+                              uint32_t *remaining_ms) {
+    if (r) *r = 0;
+    if (g) *g = 0;
+    if (b) *b = 0;
+    if (mode) *mode = LED_OVERRIDE_SOLID;
+    if (brightness) *brightness = 0;
+    if (remaining_ms) *remaining_ms = 0;
+    if (!s_mutex) return false;
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool active = s_override.active && now < s_override.until_us;
+    if (active) {
+        if (r) *r = s_override.color.r;
+        if (g) *g = s_override.color.g;
+        if (b) *b = s_override.color.b;
+        if (mode) *mode = s_override.mode;
+        if (brightness) *brightness = s_override.brightness;
+        if (remaining_ms) *remaining_ms = (uint32_t)((s_override.until_us - now) / 1000);
+    }
+    xSemaphoreGive(s_mutex);
+    return active;
+}
+
+// Draw one frame of the override. Returns false when the normal state owns
+// the light (nothing active, or it just ended).
+static bool override_render(led_state_t state, bool prompting) {
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_override.active
+        && (state != LED_STATE_WS_CONNECTED || prompting
+            || now >= s_override.until_us)) {
+        s_override.active = false;
+    }
+    led_override_t o = s_override;
+    xSemaphoreGive(s_mutex);
+    if (!o.active) return false;
+
+    float level = (float)o.brightness / 100.0f;
+    switch (o.mode) {
+        case LED_OVERRIDE_SOLID:
+            led_hw_set_dimmed(o.color, level);
+            break;
+        case LED_OVERRIDE_OFF:
+            led_hw_set_color(COLOR_OFF);
+            break;
+        case LED_OVERRIDE_BLINK: {
+            bool on = (now / 250000) % 2 == 0;
+            led_hw_set_dimmed(o.color, on ? level : 0.0f);
+            break;
+        }
+        case LED_OVERRIDE_BREATHE: {
+            // A 2 s triangle: dim at both ends, full at the middle.
+            int64_t phase = now % 2000000;
+            float f = phase < 1000000
+                          ? (float)phase / 1000000.0f
+                          : (float)(2000000 - phase) / 1000000.0f;
+            led_hw_set_dimmed(o.color, level * (0.1f + 0.9f * f));
+            break;
+        }
+    }
+    // Short frames so the expiry (and a state change) is noticed promptly.
+    led_wait(50);
+    return true;
+}
+#endif
+
 #if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
 #define VOICE_FRAME_MS 40
 // Three 200 ms flashes.
@@ -1575,6 +1693,12 @@ static void led_task(void *arg) {
         s_title_dirty = false;
         xSemaphoreGive(s_mutex);
         if (title_dirty) led_hw_set_title(title);
+#if CONFIG_HOMEHUB_LED_COMMANDS
+        if (override_render(state, prompting)) {
+            s_prompt_shown = false;   // no update confirm pattern on the light
+            continue;
+        }
+#endif
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         bool bench_due = s_bench && esp_timer_get_time() - s_bench_cue_us >= BENCH_CUE_US;
         xSemaphoreGive(s_mutex);
@@ -1724,7 +1848,19 @@ void led_status_set_state(led_state_t state) {
     if (!s_mutex) return;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_state = state;
+#if CONFIG_HOMEHUB_LED_COMMANDS
+    // The moment the connection is anything but up, the light says so again.
+    if (state != LED_STATE_WS_CONNECTED) s_override.active = false;
+#endif
     xSemaphoreGive(s_mutex);
+}
+
+led_state_t led_status_get_state(void) {
+    if (!s_mutex) return s_state;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    led_state_t state = s_state;
+    xSemaphoreGive(s_mutex);
+    return state;
 }
 
 void led_status_set_bench(bool on) {
